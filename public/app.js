@@ -1,89 +1,15 @@
-const form = document.querySelector("#ticketForm");
-const message = document.querySelector("#formMessage");
-const list = document.querySelector("#ticketList");
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, char => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  })[char]);
-}
-
-function updateStats(tickets) {
-  document.querySelector("#totalCount").textContent = tickets.length;
-  document.querySelector("#openCount").textContent = tickets.filter(t => t.status === "Open").length;
-  document.querySelector("#progressCount").textContent = tickets.filter(t => t.status === "In Progress").length;
-  document.querySelector("#resolvedCount").textContent = tickets.filter(t => t.status === "Resolved").length;
-}
-
-function renderTickets(tickets) {
-  updateStats(tickets);
-  if (!tickets.length) {
-    list.innerHTML = '<div class="empty-state">No tickets yet. Submit the first support request.</div>';
-    return;
-  }
-  list.innerHTML = tickets.map(t => `
-    <article class="ticket">
-      <div class="ticket-top">
-        <div><h3>#${t.id} · ${escapeHtml(t.subject)}</h3><div class="ticket-meta">${escapeHtml(t.requester)} · ${escapeHtml(t.email)}</div></div>
-        <span class="pill ${t.priority.toLowerCase()}">${escapeHtml(t.priority)}</span>
-      </div>
-      <p class="ticket-desc">${escapeHtml(t.description)}</p>
-      <div class="ticket-bottom">
-        <span class="ticket-meta">${escapeHtml(t.created_at)}</span>
-        <select class="status-select" aria-label="Update status for ticket ${t.id}" data-id="${t.id}">
-          ${["Open", "In Progress", "Resolved"].map(s => `<option ${t.status === s ? "selected" : ""}>${s}</option>`).join("")}
-        </select>
-      </div>
-    </article>`).join("");
-}
-
-async function loadTickets() {
-  list.innerHTML = '<div class="empty-state">Loading tickets…</div>';
-  try {
-    const response = await fetch("/api/tickets");
-    if (!response.ok) throw new Error("Could not load tickets");
-    renderTickets(await response.json());
-  } catch (error) {
-    list.innerHTML = '<div class="empty-state">Could not load tickets. Check that the application server is running.</div>';
-  }
-}
-
-form.addEventListener("submit", async event => {
-  event.preventDefault();
-  message.textContent = "Submitting…";
-  const data = Object.fromEntries(new FormData(form).entries());
-  try {
-    const response = await fetch("/api/tickets", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data)
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Submission failed");
-    form.reset();
-    message.textContent = `Ticket #${result.id} submitted successfully.`;
-    await loadTickets();
-  } catch (error) {
-    message.textContent = error.message;
-  }
-});
-
-list.addEventListener("change", async event => {
-  if (!event.target.matches(".status-select")) return;
-  const id = event.target.dataset.id;
-  try {
-    const response = await fetch(`/api/tickets/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: event.target.value })
-    });
-    if (!response.ok) throw new Error("Could not update status");
-    await loadTickets();
-  } catch (error) {
-    alert(error.message);
-    await loadTickets();
-  }
-});
-
-document.querySelector("#refreshBtn").addEventListener("click", loadTickets);
-loadTickets();
+const $=s=>document.querySelector(s);let currentUser=null;
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+async function api(url,o={}){const r=await fetch(url,{credentials:"same-origin",...o,headers:{...(o.body?{"Content-Type":"application/json"}:{}),...(o.headers||{})}});if(r.status===204)return null;const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||"Request failed");return d}
+function loginView(){currentUser=null;$("#loginView").hidden=false;$("#portalView").hidden=true;$("#accountBar").hidden=true}
+function portalView(u){currentUser=u;$("#loginView").hidden=true;$("#portalView").hidden=false;$("#accountBar").hidden=false;$("#currentUser").textContent=u.name+" · "+u.role;$("#adminPanel").hidden=u.role!=="admin";loadTickets();if(u.role==="admin")loadUsers()}
+function stats(a){$("#totalCount").textContent=a.length;$("#openCount").textContent=a.filter(t=>t.status==="Open").length;$("#progressCount").textContent=a.filter(t=>t.status==="In Progress").length;$("#resolvedCount").textContent=a.filter(t=>t.status==="Resolved").length}
+async function loadTickets(){const box=$("#ticketList");box.textContent="Loading tickets…";try{const a=await api("/api/tickets");stats(a);box.innerHTML=a.length?a.map(t=>`<article class="ticket"><div class="ticket-top"><div><h3>#${t.id} · ${esc(t.subject)}</h3><div class="ticket-meta">${esc(t.requester_name||currentUser.name)} · ${esc(t.requester_email||currentUser.email)}</div></div><span class="pill ${String(t.priority).toLowerCase()}">${esc(t.priority)}</span></div><p class="ticket-desc">${esc(t.description)}</p><div class="ticket-bottom"><span class="ticket-meta">${new Date(t.created_at).toLocaleString()} · ${t.assigned_to?"Assigned":"Unassigned"}</span>${["admin","technician"].includes(currentUser.role)?`<select class="status-select" data-id="${t.id}"><option ${t.status==="Open"?"selected":""}>Open</option><option ${t.status==="In Progress"?"selected":""}>In Progress</option><option ${t.status==="Resolved"?"selected":""}>Resolved</option></select>`:`<b class="status-label">${esc(t.status)}</b>`}</div></article>`).join(""):'<div class="empty-state">No tickets yet.</div>'}catch(e){box.textContent=e.message}}
+async function loadUsers(){try{const a=await api("/api/users");$("#userList").innerHTML=a.map(u=>`<div class="user-row"><div><b>${esc(u.name)}</b><div class="ticket-meta">${esc(u.email)} · ${esc(u.role)}</div></div><div class="user-actions"><span class="status-label">${u.active?"Active":"Inactive"}</span><button class="secondary-btn toggle-user" data-id="${u.id}" data-active="${u.active}">${u.active?"Deactivate":"Activate"}</button></div></div>`).join("")||'<div class="empty-state">No users created.</div>'}catch(e){$("#userList").textContent=e.message}}
+$("#loginForm").addEventListener("submit",async e=>{e.preventDefault();$("#loginMessage").textContent="Signing in…";try{const d=Object.fromEntries(new FormData(e.currentTarget));const r=await api("/api/auth/login",{method:"POST",body:JSON.stringify(d)});e.currentTarget.reset();portalView(r.user)}catch(x){$("#loginMessage").textContent=x.message}});
+$("#logoutBtn").onclick=async()=>{try{await api("/api/auth/logout",{method:"POST"})}finally{loginView()}};
+$("#ticketForm").addEventListener("submit",async e=>{e.preventDefault();$("#ticketMessage").textContent="Submitting…";try{const d=Object.fromEntries(new FormData(e.currentTarget));const r=await api("/api/tickets",{method:"POST",body:JSON.stringify(d)});e.currentTarget.reset();$("#ticketMessage").textContent="Ticket #"+r.id+" submitted.";loadTickets()}catch(x){$("#ticketMessage").textContent=x.message}});
+$("#userForm").addEventListener("submit",async e=>{e.preventDefault();$("#userMessage").textContent="Creating account…";try{const d=Object.fromEntries(new FormData(e.currentTarget));await api("/api/users",{method:"POST",body:JSON.stringify(d)});e.currentTarget.reset();$("#userMessage").textContent="Account created.";loadUsers()}catch(x){$("#userMessage").textContent=x.message}});
+$("#userList").addEventListener("click",async e=>{const b=e.target.closest(".toggle-user");if(!b)return;try{await api("/api/users/"+b.dataset.id+"/active",{method:"PATCH",body:JSON.stringify({active:b.dataset.active!=="true"})});loadUsers()}catch(x){alert(x.message)}});
+$("#ticketList").addEventListener("change",async e=>{if(!e.target.matches(".status-select"))return;try{await api("/api/tickets/"+e.target.dataset.id+"/status",{method:"PATCH",body:JSON.stringify({status:e.target.value})});loadTickets()}catch(x){alert(x.message);loadTickets()}});
+$("#refreshBtn").onclick=loadTickets;(async()=>{try{const r=await api("/api/auth/me");r.user?portalView(r.user):loginView()}catch{loginView()}})();
