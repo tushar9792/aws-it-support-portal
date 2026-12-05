@@ -1,3 +1,4 @@
 node_modules/
-tickets.db
 .env
+*.log
+.DS_Store
