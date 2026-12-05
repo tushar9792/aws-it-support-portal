@@ -1,65 +1,25 @@
-const express = require("express");
-const path = require("path");
-const Database = require("better-sqlite3");
-
-const app = express();
-const PORT = process.env.PORT || 3000;
-const db = new Database(path.join(__dirname, "tickets.db"));
-
-db.exec(`
-  CREATE TABLE IF NOT EXISTS tickets (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    requester TEXT NOT NULL,
-    email TEXT NOT NULL,
-    subject TEXT NOT NULL,
-    description TEXT NOT NULL,
-    priority TEXT NOT NULL DEFAULT 'Normal',
-    status TEXT NOT NULL DEFAULT 'Open',
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  )
-`);
-
-app.use(express.json());
-app.use(express.static(path.join(__dirname, "public")));
-
-app.get("/api/tickets", (req, res) => {
-  const tickets = db.prepare("SELECT * FROM tickets ORDER BY id DESC").all();
-  res.json(tickets);
-});
-
-app.post("/api/tickets", (req, res) => {
-  const { requester, email, subject, description, priority } = req.body || {};
-  if (![requester, email, subject, description].every(v => typeof v === "string" && v.trim())) {
-    return res.status(400).json({ error: "Please complete all required fields." });
-  }
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email.trim())) {
-    return res.status(400).json({ error: "Please enter a valid email address." });
-  }
-  const allowedPriorities = ["Low", "Normal", "High"];
-  const safePriority = allowedPriorities.includes(priority) ? priority : "Normal";
-  const result = db.prepare(`
-    INSERT INTO tickets (requester, email, subject, description, priority)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(requester.trim(), email.trim(), subject.trim(), description.trim(), safePriority);
-  const ticket = db.prepare("SELECT * FROM tickets WHERE id = ?").get(result.lastInsertRowid);
-  res.status(201).json(ticket);
-});
-
-app.patch("/api/tickets/:id", (req, res) => {
-  const id = Number(req.params.id);
-  const { status } = req.body || {};
-  if (!Number.isInteger(id) || !["Open", "In Progress", "Resolved"].includes(status)) {
-    return res.status(400).json({ error: "Invalid ticket ID or status." });
-  }
-  const result = db.prepare("UPDATE tickets SET status = ? WHERE id = ?").run(status, id);
-  if (!result.changes) return res.status(404).json({ error: "Ticket not found." });
-  res.json(db.prepare("SELECT * FROM tickets WHERE id = ?").get(id));
-});
-
-app.get("*", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "index.html"));
-});
-
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`IT Support Portal running on http://localhost:${PORT}`);
-});
+const express=require("express"),path=require("path"),fs=require("fs"),session=require("express-session"),PgSession=require("connect-pg-simple")(session),{Pool}=require("pg"),bcrypt=require("bcryptjs"),helmet=require("helmet"),rateLimit=require("express-rate-limit");
+const app=express(),PORT=process.env.PORT||3000,prod=process.env.NODE_ENV==="production";
+if(!process.env.DATABASE_URL)throw Error("DATABASE_URL is required");
+if(!process.env.SESSION_SECRET||process.env.SESSION_SECRET.length<32)throw Error("SESSION_SECRET must be at least 32 characters");
+const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.PGSSL==="true"?{rejectUnauthorized:true}:undefined});
+async function init(){await pool.query(fs.readFileSync(path.join(__dirname,"db/schema.sql"),"utf8"))}
+app.disable("x-powered-by");if(prod)app.set("trust proxy",1);app.use(helmet());app.use(express.json({limit:"20kb"}));app.use(express.urlencoded({extended:false,limit:"20kb"}));
+app.use(session({store:new PgSession({pool,tableName:"user_sessions",createTableIfMissing:true}),name:"helpdesk.sid",secret:process.env.SESSION_SECRET,resave:false,saveUninitialized:false,cookie:{httpOnly:true,secure:prod,sameSite:"lax",maxAge:8*60*60*1000}}));
+const limiter=rateLimit({windowMs:15*60*1000,limit:10,standardHeaders:"draft-8",legacyHeaders:false}),statuses=["Open","In Progress","Resolved"],priorities=["Low","Normal","High"];
+const auth=(q,s,n)=>q.session.user?s.status(200)&&n():s.status(401).json({error:"Please sign in."});
+const admin=(q,s,n)=>q.session.user?.role==="admin"?n():s.status(403).json({error:"Administrator access required."});
+const clean=(v,n)=>typeof v==="string"?v.trim().slice(0,n):"";
+app.post("/api/auth/login",limiter,async(q,s,n)=>{try{const email=clean(q.body.email,254).toLowerCase(),r=await pool.query("SELECT * FROM users WHERE email=$1",[email]),u=r.rows[0];if(!u||!u.active||!(await bcrypt.compare(typeof q.body.password==="string"?q.body.password:"",u.password_hash)))return s.status(401).json({error:"Email or password is incorrect."});q.session.regenerate(e=>{if(e)return n(e);q.session.user={id:Number(u.id),name:u.name,email:u.email,role:u.role};s.json({user:q.session.user})})}catch(e){n(e)}});
+app.post("/api/auth/logout",auth,(q,s,n)=>q.session.destroy(e=>e?n(e):(s.clearCookie("helpdesk.sid",{httpOnly:true,sameSite:"lax",secure:prod}),s.status(204).end())));
+app.get("/api/auth/me",(q,s)=>s.json({user:q.session.user||null}));
+app.get("/api/users",auth,admin,async(q,s,n)=>{try{s.json((await pool.query("SELECT id,name,email,role,active,created_at FROM users ORDER BY created_at DESC")).rows)}catch(e){n(e)}});
+app.post("/api/users",auth,admin,async(q,s,n)=>{try{const name=clean(q.body.name,100),email=clean(q.body.email,254).toLowerCase(),pw=typeof q.body.password==="string"?q.body.password:"",role=["employee","technician","admin"].includes(q.body.role)?q.body.role:"employee";if(!name||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||pw.length<12)return s.status(400).json({error:"Enter a name, valid email and password of at least 12 characters."});const hash=await bcrypt.hash(pw,12),r=await pool.query("INSERT INTO users(name,email,password_hash,role) VALUES($1,$2,$3,$4) RETURNING id,name,email,role,active",[name,email,hash,role]);s.status(201).json(r.rows[0])}catch(e){if(e.code==="23505")return s.status(409).json({error:"Email already exists."});n(e)}});
+app.patch("/api/users/:id/active",auth,admin,async(q,s,n)=>{try{const id=Number(q.params.id);if(!Number.isInteger(id)||typeof q.body.active!=="boolean")return s.status(400).json({error:"Invalid user or active value."});if(id===q.session.user.id&&!q.body.active)return s.status(400).json({error:"You cannot deactivate yourself."});const r=await pool.query("UPDATE users SET active=$1 WHERE id=$2 RETURNING id,name,email,role,active",[q.body.active,id]);if(!r.rowCount)return s.status(404).json({error:"User not found."});s.json(r.rows[0])}catch(e){n(e)}});
+app.get("/api/tickets",auth,async(q,s,n)=>{try{let sql="SELECT t.*,u.name requester_name,u.email requester_email FROM tickets t JOIN users u ON u.id=t.requester_id",args=[];if(q.session.user.role==="employee"){sql+=" WHERE t.requester_id=$1";args=[q.session.user.id]}else if(q.session.user.role==="technician"){sql+=" WHERE t.assigned_to=$1 OR t.requester_id=$1";args=[q.session.user.id]}sql+=" ORDER BY t.created_at DESC";s.json((await pool.query(sql,args)).rows)}catch(e){n(e)}});
+app.post("/api/tickets",auth,async(q,s,n)=>{try{const subject=clean(q.body.subject,150),description=clean(q.body.description,4000),priority=priorities.includes(q.body.priority)?q.body.priority:"Normal";if(!subject||!description)return s.status(400).json({error:"Subject and description are required."});const r=await pool.query("INSERT INTO tickets(requester_id,subject,description,priority) VALUES($1,$2,$3,$4) RETURNING *",[q.session.user.id,subject,description,priority]);s.status(201).json(r.rows[0])}catch(e){n(e)}});
+app.patch("/api/tickets/:id/status",auth,async(q,s,n)=>{try{if(!["admin","technician"].includes(q.session.user.role))return s.status(403).json({error:"Support staff only."});const id=Number(q.params.id),status=q.body.status;if(!Number.isInteger(id)||!statuses.includes(status))return s.status(400).json({error:"Invalid ticket or status."});const r=await pool.query("UPDATE tickets SET status=$1,updated_at=NOW() WHERE id=$2 RETURNING *",[status,id]);if(!r.rowCount)return s.status(404).json({error:"Ticket not found."});s.json(r.rows[0])}catch(e){n(e)}});
+app.get("/api/technicians",auth,admin,async(q,s,n)=>{try{s.json((await pool.query("SELECT id,name,email FROM users WHERE role='technician' AND active=true ORDER BY name")).rows)}catch(e){n(e)}});
+app.patch("/api/tickets/:id/assign",auth,admin,async(q,s,n)=>{try{const id=Number(q.params.id),tid=Number(q.body.technicianId);if(!Number.isInteger(id)||!Number.isInteger(tid))return s.status(400).json({error:"Invalid ID."});const t=await pool.query("SELECT id FROM users WHERE id=$1 AND role='technician' AND active=true",[tid]);if(!t.rowCount)return s.status(400).json({error:"Choose an active technician."});const r=await pool.query("UPDATE tickets SET assigned_to=$1,updated_at=NOW() WHERE id=$2 RETURNING *",[tid,id]);if(!r.rowCount)return s.status(404).json({error:"Ticket not found."});s.json(r.rows[0])}catch(e){n(e)}});
+app.use("/api",(q,s)=>s.status(404).json({error:"API endpoint not found."}));app.use(express.static(path.join(__dirname,"public")));app.get("*",(q,s)=>s.sendFile(path.join(__dirname,"public/index.html")));app.use((e,q,s,n)=>{console.error(e);s.status(500).json({error:"Something went wrong."})});
+init().then(()=>app.listen(PORT,"0.0.0.0",()=>console.log("HelpDesk listening on "+PORT))).catch(e=>{console.error(e);process.exit(1)});
